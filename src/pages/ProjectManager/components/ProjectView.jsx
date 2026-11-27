@@ -35,13 +35,69 @@ const FORM_BADGE = {
  */
 export default function ProjectView({ view, loading, pendingIds, taskTab, onTaskTabChange, onOpen, onRaiseInvoice, onUpload, onGenerateForm, onTaskClick, canApprove, onApproveExpense, onAddExpense, onOpenExpense }) {
   if (loading || !view) return <ProjectViewSkeleton />;
-  const { project, manager, status, daysOverdue, stages, current, progress, payments, tasks, overdueTasks, missingDocs, forms, activity } = view;
-  const receivedPct = Math.round((payments.received / project.contractValue) * 100);
+  const { project, stages, tasks, activity } = view;
 
   return (
     <div key={project.id} className="flex flex-col gap-5">
-      {/* Hero */}
-      <section className={cx(surface, 'p-5 sm:p-6', rise(0).className)}>
+      <ProjectHero view={view} onOpen={onOpen} />
+      <ProjectKpis view={view} onOpen={onOpen} />
+
+      {/* Stage timeline | payment plan + activity (right column stretches to match) */}
+      <div className="grid grid-cols-1 gap-5 xl:grid-cols-3 [&>*]:min-w-0">
+        <div className={cx('flex xl:col-span-2 [&>*]:flex-1', rise(5).className)} style={rise(5).style}>
+          <StageTimeline view={view} />
+        </div>
+
+        {/* xl: the timeline sets the row height; this column fills it and the activity list scrolls. */}
+        <div className={cx('flex min-w-0 flex-col gap-5 [&>*:last-child]:flex-1 xl:h-0 xl:min-h-full', rise(6).className)} style={rise(6).style}>
+          <PaymentPlan view={view} pendingIds={pendingIds} onRaiseInvoice={onRaiseInvoice} />
+          <ActivityTimeline
+            items={activity.slice(0, 12)}
+            title="Project Activity"
+            subtitle={`${activity.length} ${activity.length === 1 ? 'change' : 'changes'} logged`}
+            className="min-h-[260px] xl:min-h-0"
+            bodyClassName="xl:min-h-0 xl:overflow-y-auto xl:[mask-image:linear-gradient(to_bottom,black_85%,transparent)] [scrollbar-width:thin]"
+          />
+        </div>
+      </div>
+
+      {/* Expenses */}
+      <div {...rise(7)}>
+        <ProjectExpenses
+          key={project.id}
+          data={view.expenses}
+          contractValue={project.contractValue}
+          canApprove={canApprove}
+          onApprove={onApproveExpense}
+          onAdd={onAddExpense}
+          onOpenExpense={onOpenExpense && ((rows, e) => onOpenExpense(rows.map((r) => ({ ...r, project: r.project ?? project })), e))}
+        />
+      </div>
+
+      {/* Tasks | documents */}
+      <div className={cx('grid grid-cols-1 gap-5 lg:grid-cols-2 [&>*]:min-w-0', rise(8).className)} style={rise(8).style}>
+        <UpcomingTasks
+          upcoming={tasks.filter((x) => !x.daysLate)}
+          overdue={tasks.filter((x) => x.daysLate).map((x) => x)}
+          tab={taskTab}
+          onTabChange={onTaskTabChange}
+          upcomingLabel="Open"
+          upcomingSubtitle="Open tasks on this project"
+          upcomingEmpty={['No upcoming tasks.', 'Add tasks to the current stage from the project page.']}
+          onViewAll={() => onOpen?.('tasks')}
+          onTaskClick={onTaskClick}
+        />
+        <ProjectDocuments view={view} onUpload={onUpload} onGenerateForm={onGenerateForm} />
+      </div>
+    </div>
+  );
+}
+
+/** Customer, status, chips and the stage stepper. `onOpen` adds an "Open project" button. */
+export function ProjectHero({ view, onOpen, className = '' }) {
+  const { project, manager, status, daysOverdue, stages } = view;
+  return (
+    <section className={cx(surface, 'p-5 sm:p-6', rise(0).className, className)}>
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 items-start gap-4">
             <span className={cx('grid h-12 w-12 shrink-0 place-items-center rounded-xl', 'bg-brand-50 text-brand-600')}>
@@ -84,16 +140,24 @@ export default function ProjectView({ view, loading, pendingIds, taskTab, onTask
                 <div className="font-medium text-slate-900">{manager?.name ?? '—'}</div>
               </div>
             </div>
-            <Button onClick={() => onOpen?.()}>
-              Open project <Icon name="arrow" size={14} />
-            </Button>
+            {onOpen && (
+              <Button onClick={() => onOpen()}>
+                Open project <Icon name="arrow" size={14} />
+              </Button>
+            )}
           </div>
         </div>
 
         <StageStepper stages={stages} />
       </section>
+  );
+}
 
-      {/* KPIs */}
+/** Progress, current stage, payments and tasks as four cards. `onOpen(tab)` makes them links. */
+export function ProjectKpis({ view, onOpen }) {
+  const { project, status, stages, current, progress, payments, tasks, overdueTasks, missingDocs } = view;
+  const receivedPct = Math.round((payments.received / project.contractValue) * 100);
+  return (
       <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
         <SummaryCard
           index={1}
@@ -192,11 +256,14 @@ export default function ProjectView({ view, loading, pendingIds, taskTab, onTask
           onClick={() => onOpen?.('tasks')}
         />
       </div>
+  );
+}
 
-      {/* Stage timeline | payment plan + activity (right column stretches to match) */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-3 [&>*]:min-w-0">
-        <div className={cx('flex xl:col-span-2 [&>*]:flex-1', rise(5).className)} style={rise(5).style}>
-          <Card accent="indigo" icon="columns" title="Stage Timeline" subtitle="Planned against actual dates for every stage" flush className="h-full">
+/** Planned against actual dates for every stage. */
+export function StageTimeline({ view, className = 'h-full' }) {
+  const { project, stages } = view;
+  return (
+          <Card accent="indigo" icon="columns" title="Stage Timeline" subtitle="Planned against actual dates for every stage" flush className={className}>
             <div className={t.wrap}>
               <table className={t.table}>
                 <thead>
@@ -248,10 +315,14 @@ export default function ProjectView({ view, loading, pendingIds, taskTab, onTask
               </table>
             </div>
           </Card>
-        </div>
+  );
+}
 
-        {/* xl: the timeline sets the row height; this column fills it and the activity list scrolls. */}
-        <div className={cx('flex min-w-0 flex-col gap-5 [&>*:last-child]:flex-1 xl:h-0 xl:min-h-full', rise(6).className)} style={rise(6).style}>
+/** Milestones with invoice status and Raise Invoice. */
+/** `onRecordPayment(milestone)` adds Record payment to invoiced milestones. */
+export function PaymentPlan({ view, pendingIds, onRaiseInvoice, onRecordPayment, onViewInvoice }) {
+  const { project, payments } = view;
+  return (
         <Card accent="emerald" icon="rupee" title="Payment Plan" subtitle={`Received ${formatINR(payments.received)} · Outstanding ${formatINR(payments.outstanding)}`}>
           <div className="mb-4 flex h-2 overflow-hidden rounded-full bg-slate-100">
             <span className="h-full bg-success-500" style={{ width: `${(payments.received / project.contractValue) * 100}%` }} />
@@ -261,18 +332,35 @@ export default function ProjectView({ view, loading, pendingIds, taskTab, onTask
             {payments.milestones.map((m) => {
               const b = PAY_BADGE[m.status];
               const pending = pendingIds?.has(m.id);
+              const got = (m.receipts ?? []).reduce((n, x) => n + x.amount, 0);
+              const part = got > 0 && m.status !== 'paid';
               return (
                 <li key={m.id} className="flex items-center gap-3 py-3">
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium text-slate-900">{m.label}</div>
                     <div className={cx('text-xs', m.status === 'overdue' ? 'text-danger-600' : 'text-slate-500')}>
-                      {m.status === 'paid' ? 'Paid' : m.status === 'scheduled' ? 'Expected' : 'Due'} {formatDate(m.dueDate)}
-                      {m.invoiceNo && <span className="text-slate-400"> · {m.invoiceNo}</span>}
+                      {m.status === 'paid' ? 'Paid' : m.status === 'scheduled' ? 'Expected' : 'Due'} {formatDate(m.status === 'paid' && m.paidOn ? m.paidOn : m.dueDate)}
+                      {m.invoiceNo &&
+                        (onViewInvoice ? (
+                          <>
+                            {' · '}
+                            <button type="button" onClick={() => onViewInvoice(m)} title="View invoice" className="text-slate-400 underline decoration-slate-300 underline-offset-2 hover:text-brand-700">
+                              {m.invoiceNo}
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-slate-400"> · {m.invoiceNo}</span>
+                        ))}
                     </div>
                   </div>
                   <div className="flex shrink-0 flex-col items-end gap-1">
                     <span className="font-semibold tabular-nums text-slate-900">{formatINR(m.amount)}</span>
-                    {m.invoiceStatus === 'not_invoiced' ? (
+                    {part && <span className="text-[11px] tabular-nums text-success-700">{formatINR(got)} received</span>}
+                    {m.status === 'invoiced' && onRecordPayment ? (
+                      <Button variant="xs" onClick={() => onRecordPayment(m)}>
+                        Record payment
+                      </Button>
+                    ) : m.invoiceStatus === 'not_invoiced' ? (
                       <Button variant="xs" disabled={pending} onClick={() => onRaiseInvoice?.(m)}>
                         {pending ? 'Raising…' : 'Raise Invoice'}
                       </Button>
@@ -285,43 +373,13 @@ export default function ProjectView({ view, loading, pendingIds, taskTab, onTask
             })}
           </ul>
         </Card>
-        <ActivityTimeline
-          items={activity.slice(0, 12)}
-          title="Project Activity"
-          subtitle={`${activity.length} ${activity.length === 1 ? 'change' : 'changes'} logged`}
-          className="min-h-[260px] xl:min-h-0"
-          bodyClassName="xl:min-h-0 xl:overflow-y-auto xl:[mask-image:linear-gradient(to_bottom,black_85%,transparent)] [scrollbar-width:thin]"
-        />
-        </div>
-      </div>
+  );
+}
 
-      {/* Expenses */}
-      <div {...rise(7)}>
-      <ProjectExpenses
-        key={project.id}
-        data={view.expenses}
-        contractValue={project.contractValue}
-        canApprove={canApprove}
-        onApprove={onApproveExpense}
-        onAdd={onAddExpense}
-        onOpenExpense={onOpenExpense && ((rows, e) => onOpenExpense(rows.map((r) => ({ ...r, project: r.project ?? project })), e))}
-      />
-      </div>
-
-      {/* Tasks | documents */}
-      <div className={cx('grid grid-cols-1 gap-5 lg:grid-cols-2 [&>*]:min-w-0', rise(8).className)} style={rise(8).style}>
-        <UpcomingTasks
-          upcoming={tasks.filter((x) => !x.daysLate)}
-          overdue={tasks.filter((x) => x.daysLate).map((x) => x)}
-          tab={taskTab}
-          onTabChange={onTaskTabChange}
-          upcomingLabel="Open"
-          upcomingSubtitle="Open tasks on this project"
-          upcomingEmpty={['No upcoming tasks.', 'Add tasks to the current stage from the project page.']}
-          onViewAll={() => onOpen?.('tasks')}
-          onTaskClick={onTaskClick}
-        />
-
+/** Stage documents and (solar) Electricity Board forms. */
+export function ProjectDocuments({ view, onUpload, onGenerateForm }) {
+  const { stages, forms } = view;
+  return (
         <Card accent="amber" icon="doc" title={forms ? 'Documents & Electricity Board Forms' : 'Documents'} subtitle="Required files for each stage reached so far">
           {forms && (
             <div className="mb-4 grid grid-cols-3 gap-2">
@@ -379,9 +437,6 @@ export default function ProjectView({ view, loading, pendingIds, taskTab, onTask
               ))}
           </ul>
         </Card>
-
-      </div>
-    </div>
   );
 }
 
@@ -446,7 +501,7 @@ function StageStepper({ stages }) {
   );
 }
 
-function ProjectViewSkeleton() {
+export function ProjectViewSkeleton() {
   return (
     <div className="flex flex-col gap-5" aria-busy="true">
       <div className={cx(surface, 'p-6')}>

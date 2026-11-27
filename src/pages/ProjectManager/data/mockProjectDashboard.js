@@ -11,7 +11,7 @@
  *   status: 'success',
  *   generatedAt: ISO datetime,
  *   data: {
- *     company:    { id, name, industries: ['solar','ro'], addons: { projectManagement } },
+ *     company:    { id, name, billing:{ address, gstin, phone, email, bank }, industries: ['solar','ro'], addons: { projectManagement } },
  *     users:      [{ id, name, role }],
  *     areas:      [string],
  *     projects:   [{ id, projectNo, industry, title, capacity:{value,unit}, contractValue,
@@ -23,9 +23,10 @@
  *     quotations: [{ id, quotationNo, industry, customer, area, capacity, value, acceptedOn, preparedBy }], // accepted, not yet converted
  *     customers:  [{ id, name, phone, area }]                                // existing CRM customers, for New Project
  *     forms:      [{ id, projectId, type, status, generatedOn, approvedOn }],   // Electricity Board annexures linked to stages
- *     milestones: [{ id, projectId, label, percent, amount, dueDate, invoiceStatus, invoiceNo }], // project_milestones
+ *     milestones: [{ id, projectId, label, percent, amount, dueDate, invoiceStatus, invoiceNo, invoicedOn, paidOn,
+ *                    receipts:[{ amount, date, mode, reference }] }],                              // project_milestones + receipts
  *                 invoiceStatus: scheduled (stage not reached) | not_invoiced | invoiced | paid
- *     tasks:      [{ id, projectId, title, assigneeId, dueDate, priority, status, checklist:{done,total} }], // project_tasks
+ *     tasks:      [{ id, projectId, stageKey, title, assigneeId, dueDate, priority, status: 'open' | 'done', doneOn, checklist:{done,total} }], // project_tasks
  *     activity:   [{ id, projectId, type, message, userId, at }]              // project_activity_log
  *     expenses:   [{ id, projectId, date, category, description, amount, paidBy, paymentMode,
  *                    billAttached, status: 'approved' | 'pending' }]          // project_expenses
@@ -36,6 +37,7 @@
  * Form status: to_generate | awaiting (generated, waiting on Electricity Board) | approved.
  */
 import { KSEB_FORMS, STAGES } from './stages';
+import { RO_TASKS, STAGE_TASKS } from './templates';
 import { addDays, startOfWeek, toISODate, today } from '../utils/date';
 
 const TODAY = today();
@@ -50,6 +52,14 @@ const minutesAgo = (m) => new Date(Date.now() - m * 60000).toISOString();
 const company = {
   id: 'co1',
   name: 'Sunrise Solar & Water Solutions',
+  // Printed on invoices (from the company's BillerQ settings).
+  billing: {
+    address: '2nd Floor, Pallikkara Towers, MG Road, Thrissur, Kerala 680001',
+    gstin: '32AAKCS4821M1Z6',
+    phone: '+91 487 242 6610',
+    email: 'accounts@sunrisesolar.example',
+    bank: 'State Bank of India · A/c 4021 8833 1290 · IFSC SBIN0070123',
+  },
   industries: ['solar', 'ro'],
   addons: { projectManagement: true },
 };
@@ -287,6 +297,9 @@ const milestones = [
     dueDate,
     invoiceStatus: invoiceNo ? 'invoiced' : 'not_invoiced',
     invoiceNo,
+    // Invoices go out a few days before the due date; one older one shows ageing.
+    invoicedOn: invoiceNo ? iso(addDays(new Date(dueDate), no === '115' ? -34 : no === '209' ? -19 : -3)) : null,
+    receipts: [],
   })),
   ...projects.map((p, i) => ({
     id: `ma${i + 1}`,
@@ -297,6 +310,9 @@ const milestones = [
     dueDate: p.startedOn,
     invoiceStatus: 'paid',
     invoiceNo: `INV/26/0${300 + i}`,
+    invoicedOn: p.startedOn,
+    paidOn: p.startedOn,
+    receipts: [{ amount: Math.round(p.contractValue * (p.industry === 'solar' ? 0.3 : 0.4)), date: p.startedOn, mode: 'bank', reference: `UTR${(704211 + i * 137) % 1000000}` }],
   })),
 ];
 
@@ -320,6 +336,9 @@ projects.forEach((p) => {
       dueDate: paid ? st.completedOn : st.dueDate,
       invoiceStatus: paid ? 'paid' : 'scheduled',
       invoiceNo: paid ? `INV/26/0${Number(p.projectNo.slice(-3)) + 100}` : null,
+      invoicedOn: paid ? st.completedOn : null,
+      paidOn: paid ? st.completedOn : null,
+      receipts: paid ? [{ amount: Math.round(p.contractValue * pct), date: st.completedOn, mode: 'bank', reference: `UTR${Number(p.projectNo.slice(-3)) * 7919 % 1000000}` }] : [],
     });
   });
 });
@@ -349,9 +368,11 @@ const taskSeeds = [
   ['207', 'Send revised quotation', 'u2', 12, 'low', 0, 1],
 ];
 
-const tasks = taskSeeds.map(([no, title, assigneeId, due, priority, done, total], i) => ({
+// Follow-ups logged on the project's current stage.
+const seededTasks = taskSeeds.map(([no, title, assigneeId, due, priority, done, total], i) => ({
   id: `t${i + 1}`,
   projectId: byNo[no].id,
+  stageKey: byNo[no].currentStage ?? byNo[no].stages[byNo[no].stages.length - 1].key,
   title,
   assigneeId,
   dueDate: day(due),
@@ -359,6 +380,30 @@ const tasks = taskSeeds.map(([no, title, assigneeId, due, priority, done, total]
   status: 'open',
   checklist: { done, total },
 }));
+
+// Every stage's standard task list (from the template), so each stage can show its tasks:
+// all done in finished stages, about half done in the current one, open in later ones.
+const stageTasks = projects.flatMap((p) => {
+  const crew = ['s1', 's2', 's4', p.managerId];
+  return p.stages.flatMap((st, si) => {
+    const titles = (p.industry === 'ro' && RO_TASKS[st.key]) || STAGE_TASKS[st.key] || [];
+    const doneUpTo = st.status === 'completed' ? titles.length : st.status === 'in_progress' ? Math.ceil(titles.length / 2) : 0;
+    return titles.map((title, i) => ({
+      id: `st-${p.id}-${st.key}-${i}`,
+      projectId: p.id,
+      stageKey: st.key,
+      title,
+      assigneeId: crew[(si + i) % crew.length],
+      dueDate: st.dueDate,
+      priority: 'medium',
+      status: i < doneUpTo ? 'done' : 'open',
+      doneOn: i < doneUpTo ? st.completedOn ?? st.startedOn : null,
+      fromTemplate: true,
+    }));
+  });
+});
+
+const tasks = [...seededTasks, ...stageTasks];
 
 // ---------------------------------------------------------------------------
 // Activity feed

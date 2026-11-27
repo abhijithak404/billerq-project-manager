@@ -95,11 +95,13 @@ export default function UpcomingTasks({ upcoming = [], overdue = [], loading, ta
               );
             })}
           </ul>
-          <div className="mt-2 border-t border-slate-100 pt-4">
-            <LinkButton onClick={() => onViewAll?.(current)}>
-              {tasks.length > limit ? `View all ${tasks.length} tasks` : 'View all tasks'}
-            </LinkButton>
-          </div>
+          {onViewAll && (
+            <div className="mt-2 border-t border-slate-100 pt-4">
+              <LinkButton onClick={() => onViewAll(current)}>
+                {tasks.length > limit ? `View all ${tasks.length} tasks` : 'View all tasks'}
+              </LinkButton>
+            </div>
+          )}
         </>
       )}
     </Card>

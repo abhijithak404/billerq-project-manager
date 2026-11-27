@@ -4,6 +4,9 @@ import { createRoot } from 'react-dom/client';
 import ProjectDashboard from '../pages/ProjectManager/Dashboard';
 import TemplatesSettings from '../pages/ProjectManager/TemplatesSettings';
 import ExpensesPage from '../pages/ProjectManager/ExpensesPage';
+import ProjectsPage from '../pages/ProjectManager/ProjectsPage';
+import PaymentsPage from '../pages/ProjectManager/PaymentsPage';
+import ProjectDetailPage from '../pages/ProjectManager/ProjectDetailPage';
 import ExpenseCategoriesSettings from '../pages/ProjectManager/ExpenseCategoriesSettings';
 import { Icon, cx } from '../pages/ProjectManager/components/ui';
 import IndustrySwitcher from '../pages/ProjectManager/components/IndustrySwitcher';
@@ -51,6 +54,9 @@ function App() {
   const navigate = (path, query = {}) => {
     if (path === '/project-manager/settings/templates') return open('templates', query);
     if (path === '/project-manager/expenses') return open('expenses', query);
+    if (path === '/project-manager/projects') return open('projects', query);
+    if (path === '/project-manager/payments') return open('payments', query);
+    if (path.startsWith('/project-manager/projects/')) return open('project', { ...query, id: path.split('/').pop() });
     if (path === '/project-manager/settings/expense-categories') return open('categories', query);
     if (path === '/project-manager/dashboard') return open('dashboard');
     const qs = new URLSearchParams(query).toString();
@@ -70,9 +76,9 @@ function App() {
           <NavItem icon="rupee">Invoices</NavItem>
           <div className="mx-2.5 mb-1.5 mt-6 text-[11px] font-semibold uppercase tracking-wider text-slate-400">Project Manager</div>
           <NavItem icon="grid" active={page === 'dashboard'} onClick={() => open('dashboard')}>Dashboard</NavItem>
-          <NavItem icon="folder">Projects</NavItem>
+          <NavItem icon="folder" active={page === 'projects' || page === 'project'} onClick={() => open('projects')}>Projects</NavItem>
           <NavItem icon="columns">Board</NavItem>
-          <NavItem icon="rupee">Payments</NavItem>
+          <NavItem icon="rupee" active={page === 'payments'} onClick={() => open('payments')}>Payments</NavItem>
           <NavItem icon="receipt" active={page === 'expenses' || page === 'categories'} onClick={() => open('expenses')}>Expenses</NavItem>
           <NavItem icon="check">My Tasks</NavItem>
           <NavItem icon="settings" active={page === 'templates'} onClick={() => open('templates')}>Templates</NavItem>
@@ -119,6 +125,51 @@ function App() {
         <main className="relative mx-auto w-full min-w-0 max-w-[1440px] px-4 pb-12 pt-6 sm:px-8 sm:pt-8">
           {page === 'templates' ? (
             <TemplatesSettings key={`${roleIdx}-${industry}`} industry={industry} role={role.value} onNavigate={navigate} />
+          ) : page === 'payments' ? (
+            <PaymentsPage
+              key={`${roleIdx}-${simulate}-${industry}-${JSON.stringify(pageQuery)}`}
+              role={role.value}
+              industry={industry}
+              currentUser={role.user}
+              initialQuery={pageQuery}
+              fetchDashboard={fetchDashboard}
+              onNavigate={navigate}
+              onRaiseInvoice={() => new Promise((r) => setTimeout(r, 400))}
+              onRecordPayment={(m, receipt) => setToast(`Payment of ₹${receipt.amount.toLocaleString('en-IN')} recorded`)}
+              onSendReminder={(m) => setToast(`Reminder sent to ${m.project.customer.name}`)}
+            />
+          ) : page === 'projects' ? (
+            <ProjectsPage
+              key={`${roleIdx}-${simulate}-${industry}-${JSON.stringify(pageQuery)}`}
+              role={role.value}
+              industry={industry}
+              currentUser={role.user}
+              initialQuery={pageQuery}
+              fetchDashboard={fetchDashboard}
+              onNavigate={navigate}
+              onProjectCreated={({ project }) => setToast(`Created ${project.projectNo} · ${project.customer.name}`)}
+            />
+          ) : page === 'project' ? (
+            <ProjectDetailPage
+              key={`${roleIdx}-${simulate}-${pageQuery.id}-${pageQuery.tab ?? ''}`}
+              projectId={pageQuery.id}
+              initialTab={pageQuery.tab}
+              role={role.value}
+              currentUser={role.user}
+              fetchDashboard={fetchDashboard}
+              onNavigate={navigate}
+              onRaiseInvoice={(m) => new Promise((r) => setTimeout(() => { setToast(`Invoice raised for ${m.label}`); r(); }, 600))}
+              onRecordPayment={(m, receipt) => setToast(`Payment of ₹${receipt.amount.toLocaleString('en-IN')} recorded`)}
+              onUploadDocument={(st) => setToast(`Open BillerQ upload for ${st.label}`)}
+              onTaskChange={(t, patch) => setToast(patch.status === 'done' ? `Done: ${t.title}` : patch.status === 'open' ? `Reopened: ${t.title}` : `Updated: ${t.title}`)}
+              onTaskAdded={(t) => setToast(`Task added: ${t.title}`)}
+              onGenerateForm={(type) => setToast(`Generate ${type.replace('_', ' ')}`)}
+              onAddExpense={(e) => setToast(`Expense saved: ₹${e.amount.toLocaleString('en-IN')} · ${e.description}`)}
+              onApproveExpense={(e) => setToast(`Approved: ${e.description ?? 'expenses'}`)}
+              onEditExpense={(e) => setToast(`Saved changes to ${e.description}`)}
+              onRemoveExpense={(e, mode) => setToast(mode === 'delete' ? `Deleted: ${e.description}` : `Cancelled: ${e.description}`)}
+              onAttachBill={(e, bill) => setToast(`Bill attached: ${bill.name}`)}
+            />
           ) : page === 'categories' ? (
             <ExpenseCategoriesSettings key={roleIdx} role={role.value} fetchDashboard={fetchDashboard} onNavigate={navigate} />
           ) : page === 'expenses' ? (

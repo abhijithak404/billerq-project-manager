@@ -3,7 +3,7 @@
 // tasks and required documents, the payment plan and the usual team roles.
 import { STAGES } from './stages';
 
-const STAGE_TASKS = {
+export const STAGE_TASKS = {
   // Solar rooftop
   site_survey: ['Visit site and take roof photos', 'Measure shadow-free roof area', 'Check sanctioned load and consumer number', 'Plan earthing and cable route'],
   feasibility: ['Generate Electricity Board Annexure-1 (auto-filled)', 'Submit to Electricity Board section office', 'Follow up feasibility approval'],
@@ -24,7 +24,7 @@ const STAGE_TASKS = {
   training_handover: ['Operator training', 'Hand over manuals and warranty', 'Create service account and AMC'],
 };
 // RO uses the same names for quotation & installation with different work.
-const RO_TASKS = {
+export const RO_TASKS = {
   quotation: STAGE_TASKS.quotation,
   installation: ['Assemble skid and pressure vessels', 'Connect pumps, filters and dosing', 'Leak test'],
 };

@@ -44,6 +44,7 @@ import { expenseActions } from './data/expenseActions';
 import { active, expenseStore, useExpenseChanges, withChanges } from './data/expenseStore';
 import { useExpenseCategories } from './data/expenseCategories';
 import { fetchProjectDashboard } from './data/mockProjectDashboard';
+import { sessionStore, useSession, withSession } from './data/sessionStore';
 import { INDUSTRIES } from './data/stages';
 import { formatDate, today } from './utils/date';
 import { formatINR, formatINRCompact, pluralize } from './utils/format';
@@ -139,7 +140,7 @@ export default function ProjectDashboard({
   const [{ loading, error, data }, setResult] = useState({ loading: true, error: null, data: null });
   const [reloadKey, setReloadKey] = useState(0);
   const [filters, setFilters] = useState(DEFAULT_FILTERS);
-  const [invoiced, setInvoiced] = useState({}); // milestoneId -> true (optimistic)
+  const session = useSession(); // projects created / invoices raised this session, shared with Projects
   const [pending, setPending] = useState(() => new Set());
   const [taskTab, setTaskTab] = useState('upcoming');
   const [projectId, setProjectId] = useState(null); // null = all projects (overview)
@@ -150,7 +151,6 @@ export default function ProjectDashboard({
   const [expenseDialog, setExpenseDialog] = useState(null); // null | { projectId }
   const [expenseView, setExpenseView] = useState(null); // null | { rows, id }: expense panel over a list
   const [wizard, setWizard] = useState(null); // null | { quotation }
-  const [created, setCreated] = useState({ projects: [], milestones: [], tasks: [], activity: [], quotationIds: [] });
   const columnCount = useColumnCount();
   const [highlight, setHighlight] = useState(null);
   const highlightTimer = useRef();
@@ -175,25 +175,11 @@ export default function ProjectDashboard({
 
   useEffect(() => () => clearTimeout(highlightTimer.current), []);
 
-  // API data plus this session's optimistic changes (invoices raised, expenses added / approved).
+  // API data plus this session's optimistic changes (projects, invoices, expenses).
   const merged = useMemo(() => {
-    if (!data) return null;
-    return {
-      ...data,
-      milestones: data.milestones.map((m) => (invoiced[m.id] ? { ...m, invoiceStatus: 'invoiced' } : m)),
-      expenses: active(withChanges(data.expenses, expenseChanges)), // cancelled expenses don't count
-      // Projects created in the wizard this session.
-      projects: [...created.projects, ...data.projects],
-      milestones: [...created.milestones, ...data.milestones].map((m) => (invoiced[m.id] ? { ...m, invoiceStatus: 'invoiced' } : m)),
-      tasks: [...created.tasks, ...data.tasks],
-      activity: [...created.activity, ...data.activity],
-      quotations: (data.quotations ?? []).filter((q) => !created.quotationIds.includes(q.id)),
-      customers: [
-        ...created.projects.filter((p) => !(data.customers ?? []).some((c) => c.id === p.customer.id)).map((p) => ({ ...p.customer, area: p.area })),
-        ...(data.customers ?? []),
-      ],
-    };
-  }, [data, invoiced, expenseChanges, created]);
+    const base = withSession(data, session);
+    return base && { ...base, expenses: active(withChanges(data.expenses, expenseChanges)) }; // cancelled expenses don't count
+  }, [data, session, expenseChanges]);
 
   const view = useMemo(() => {
     if (!merged) return null;
@@ -264,7 +250,7 @@ export default function ProjectDashboard({
     setPending((s) => new Set(s).add(milestone.id));
     try {
       await onRaiseInvoice?.(milestone);
-      setInvoiced((m) => ({ ...m, [milestone.id]: true }));
+      sessionStore.markInvoiced(milestone.id);
     } finally {
       setPending((s) => {
         const next = new Set(s);
@@ -296,13 +282,7 @@ export default function ProjectDashboard({
     onConvertQuotation ? onConvertQuotation({ industry }) : onNavigate('/quotations', { industry, status: 'accepted', converted: 0 });
   const convertToProject = onConvertToProject ?? ((q) => setWizard({ quotation: q }));
   const saveNewProject = async (records) => {
-    setCreated((c) => ({
-      projects: [records.project, ...c.projects],
-      milestones: [...records.milestones, ...c.milestones],
-      tasks: [...records.tasks, ...c.tasks],
-      activity: [...records.activity, ...c.activity],
-      quotationIds: wizard?.quotation ? [...c.quotationIds, wizard.quotation.id] : c.quotationIds,
-    }));
+    sessionStore.addProject(records, wizard?.quotation?.id);
     setWizard(null);
     await onProjectCreated?.(records);
     selectProject(records.project.id);
@@ -457,7 +437,7 @@ export default function ProjectDashboard({
     { key: 'handover', label: 'Ready for handover', hint: 'Projects at their final stage', count: a?.readyForHandover, icon: 'shield', tone: 'info', onClick: () => jumpTo('pm-handover') },
     { key: 'tasks', label: 'Overdue tasks', hint: 'Open tasks past their due date', count: a?.overdueTasks, icon: 'clock', tone: 'danger', onClick: () => { setTaskTab('overdue'); jumpTo('pm-tasks'); } },
     { key: 'expenses', label: 'Expenses to approve', hint: 'Expenses logged by staff waiting for approval', count: a?.expensesToApprove, icon: 'receipt', tone: 'warning', onClick: () => go('/project-manager/expenses', { tab: 'pending', period: 'all' }) },
-    { key: 'invoices', label: 'Invoices to raise', hint: 'Milestones due this week without an invoice', count: a?.invoicesToRaise, icon: 'rupee', tone: 'warning', onClick: () => jumpTo('pm-payments') },
+    { key: 'invoices', label: 'Invoices to raise', hint: 'Milestones due this week without an invoice', count: a?.invoicesToRaise, icon: 'rupee', tone: 'warning', onClick: () => go('/project-manager/payments', { tab: 'due' }) },
   ];
 
   // Lower widgets. Which ones appear depends on role and industry; `h` is a rough height used to balance columns.
@@ -638,7 +618,8 @@ export default function ProjectDashboard({
         <SummaryCard
           index={2}
           loading={loading}
-          title="Payments Due This Week"
+          title="To collect this week"
+          hint="toCollect"
           tone="brand"
           icon="rupee"
           value={s?.payments.total}

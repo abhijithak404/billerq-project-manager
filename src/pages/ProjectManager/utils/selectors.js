@@ -182,6 +182,13 @@ export function expenseOverview(expenses = [], projectsById, usersById, period =
   };
 }
 
+/** A task counts as live once its stage has started (tasks without a stage always do). */
+export function stageStarted(project, task) {
+  if (!task.stageKey) return true;
+  const st = project?.stages.find((x) => x.key === task.stageKey);
+  return !st || Boolean(st.startedOn);
+}
+
 export function buildDashboard(data, filters, { role, userId }, now = getToday()) {
   const usersById = Object.fromEntries(data.users.map((u) => [u.id, u]));
   const companyIndustries = companyIndustriesOf(data);
@@ -200,14 +207,14 @@ export function buildDashboard(data, filters, { role, userId }, now = getToday()
   const delayed = withDelay.filter((d) => d.overdueStages > 0).sort((a, b) => b.daysOverdue - a.daysOverdue);
   const delayedIds = new Set(delayed.map((d) => d.project.id));
 
-  // ---------------------------------------------------------------- payments (Mon–Sun, not paid)
+  // ---------------------------------------------------------------- payments: "to collect this week"
+  // (utils/terms.js): overdue, to invoice or awaiting payment, due up to this Sunday. Same set as
+  // the Payments page's Open tab filtered to "Due this week".
+  const outstandingOf = (m) => Math.max(0, m.amount - sum(m.receipts ?? [], (r) => r.amount));
   const payments = data.milestones
     .filter((m) => projectsById[m.projectId] && m.invoiceStatus !== 'paid' && m.invoiceStatus !== 'scheduled')
-    .filter((m) => {
-      const due = parseDate(m.dueDate);
-      return due >= weekStart && due <= weekEnd;
-    })
-    .map((m) => ({ ...m, project: projectsById[m.projectId], status: milestoneStatus(m, now) }))
+    .filter((m) => parseDate(m.dueDate) <= weekEnd)
+    .map((m) => ({ ...m, project: projectsById[m.projectId], status: milestoneStatus(m, now), outstanding: outstandingOf(m) }))
     .sort((a, b) => parseDate(a.dueDate) - parseDate(b.dueDate));
 
   const completedThisMonth = projects.filter(
@@ -245,7 +252,7 @@ export function buildDashboard(data, filters, { role, userId }, now = getToday()
 
   // ---------------------------------------------------------------- tasks
   const withRefs = (t) => ({ ...t, project: projectsById[t.projectId], assignee: usersById[t.assigneeId] });
-  const openTasks = data.tasks.filter((t) => projectsById[t.projectId] && t.status !== 'done');
+  const openTasks = data.tasks.filter((t) => projectsById[t.projectId] && t.status !== 'done' && stageStarted(projectsById[t.projectId], t));
   const horizon = addDays(now, 6);
   const byDue = (a, b) => parseDate(a.dueDate) - parseDate(b.dueDate);
   const upcomingTasks = openTasks
@@ -378,9 +385,9 @@ export function buildDashboard(data, filters, { role, userId }, now = getToday()
         longest: delayed[0]?.daysOverdue ?? 0,
       },
       payments: {
-        total: sum(payments, (m) => m.amount),
+        total: sum(payments, (m) => m.outstanding),
         count: payments.length,
-        overdueAmount: sum(overduePayments, (m) => m.amount),
+        overdueAmount: sum(overduePayments, (m) => m.outstanding),
         overdueCount: overduePayments.length,
       },
       completedThisMonth: {
@@ -477,12 +484,14 @@ export function buildProjectView(data, projectId, { role, userId }, now = getTod
     .filter((m) => m.projectId === project.id)
     .map((m) => ({ ...m, status: milestoneStatus(m, now) }))
     .sort((a, b) => parseDate(a.dueDate) - parseDate(b.dueDate));
-  const received = sum(milestones.filter((m) => m.status === 'paid'), (m) => m.amount);
-  const invoiced = sum(milestones.filter((m) => m.status === 'invoiced'), (m) => m.amount);
+  // Money in: receipts recorded against each milestone (part payments included).
+  const receivedOf = (m) => (m.receipts?.length ? sum(m.receipts, (x) => x.amount) : m.status === 'paid' ? m.amount : 0);
+  const received = sum(milestones, receivedOf);
+  const invoiced = sum(milestones.filter((m) => m.status === 'invoiced'), (m) => m.amount - receivedOf(m));
   const nextDue = milestones.find((m) => m.status !== 'paid');
 
   const tasks = data.tasks
-    .filter((t) => t.projectId === project.id && t.status !== 'done')
+    .filter((t) => t.projectId === project.id && t.status !== 'done' && stageStarted(project, t))
     .sort((a, b) => parseDate(a.dueDate) - parseDate(b.dueDate))
     .map((t) => ({
       ...t,
@@ -490,6 +499,24 @@ export function buildProjectView(data, projectId, { role, userId }, now = getTod
       assignee: usersById[t.assigneeId],
       daysLate: parseDate(t.dueDate) < now ? diffDays(now, t.dueDate) : 0,
     }));
+
+  // Every task on each stage (done or not), for the expandable stage timeline.
+  const stageTasks = Object.fromEntries(project.stages.map((st) => [st.key, []]));
+  data.tasks
+    .filter((t) => t.projectId === project.id && stageTasks[t.stageKey])
+    .forEach((t) => {
+      const started = stageStarted(project, t);
+      stageTasks[t.stageKey].push({
+        ...t,
+        assignee: usersById[t.assigneeId],
+        taskStatus: t.status === 'done' ? 'done' : started ? 'ongoing' : 'not_started',
+        daysLate: t.status !== 'done' && started && parseDate(t.dueDate) < now ? diffDays(now, t.dueDate) : 0,
+      });
+    });
+  // Done first (in the order they were done), then open by due date.
+  Object.values(stageTasks).forEach((list) =>
+    list.sort((a, b) => (a.status === 'done') === (b.status === 'done') ? parseDate(a.dueDate) - parseDate(b.dueDate) || (a.createdAt ?? 0) - (b.createdAt ?? 0) : a.status === 'done' ? -1 : 1),
+  );
 
   const forms =
     project.industry === 'solar'
@@ -548,10 +575,93 @@ export function buildProjectView(data, projectId, { role, userId }, now = getTod
     daysRunning: diffDays(project.handedOverOn ?? now, project.startedOn),
     payments: { milestones, received, invoiced, outstanding: project.contractValue - received, nextDue },
     tasks,
+    stageTasks,
     overdueTasks: tasks.filter((t) => t.daysLate > 0).length,
     missingDocs: stages.filter((s) => s.status === 'completed').reduce((n, s) => n + (s.docsTotal - s.docsUploaded), 0),
     expenses: expenseSummary,
     forms,
     activity,
+  };
+}
+
+/**
+ * One summary row per project the user can see in an industry, for the Projects list.
+ * Reuses buildProjectView so the list and the project page always agree.
+ */
+export function projectRows(data, industry, { role, userId }, now = getToday()) {
+  return scopeProjects(data.projects, role, userId)
+    .filter((p) => p.industry === industry)
+    .map((p) => {
+      const v = buildProjectView(data, p.id, { role, userId }, now);
+      return {
+        id: p.id,
+        project: p,
+        manager: v.manager,
+        status: v.status,
+        daysOverdue: v.daysOverdue,
+        current: v.current,
+        progress: v.progress,
+        received: v.payments.received,
+        receivedPct: Math.round((v.payments.received / p.contractValue) * 100),
+        nextDue: v.payments.nextDue ? { ...v.payments.nextDue } : null,
+        missingDocs: v.missingDocs,
+        overdueTasks: v.overdueTasks,
+        openTasks: v.tasks.length,
+        // Expected handover: due date of the last stage.
+        handoverDue: v.stages[v.stages.length - 1]?.dueDate ?? null,
+      };
+    });
+}
+
+/** Ageing buckets for unpaid invoices, by days since the invoice went out. */
+export const AGEING = [
+  { key: '0_15', label: '0–15 days', test: (d) => d <= 15 },
+  { key: '16_30', label: '16–30 days', test: (d) => d > 15 && d <= 30 },
+  { key: '30_plus', label: '30+ days', test: (d) => d > 30 },
+];
+
+/**
+ * Every payment milestone on the projects a user can see in an industry, for the Payments
+ * page, plus the summary strip (overdue, due this week, invoiced and ageing, collected).
+ */
+export function paymentRows(data, industry, { role, userId }, now = getToday()) {
+  const projects = scopeProjects(data.projects, role, userId).filter((p) => p.industry === industry);
+  const byId = Object.fromEntries(projects.map((p) => [p.id, p]));
+  const usersById = Object.fromEntries(data.users.map((u) => [u.id, u]));
+  const weekEnd = endOfWeek(now);
+  const monthStart = startOfMonth(now);
+
+  const rows = data.milestones
+    .filter((m) => byId[m.projectId])
+    .map((m) => {
+      const project = byId[m.projectId];
+      const status = milestoneStatus(m, now);
+      const received = sum(m.receipts ?? [], (r) => r.amount);
+      return {
+        ...m,
+        project,
+        manager: usersById[project.managerId],
+        status,
+        received,
+        outstanding: Math.max(0, m.amount - received),
+        daysOverdue: status === 'overdue' ? diffDays(now, m.dueDate) : 0,
+        // Days an invoice has been waiting for payment.
+        ageDays: status === 'invoiced' && m.invoicedOn ? Math.max(0, diffDays(now, m.invoicedOn)) : null,
+        dueThisWeek: status !== 'paid' && status !== 'scheduled' && parseDate(m.dueDate) <= weekEnd,
+      };
+    });
+
+  const pick = (st) => rows.filter((r) => r.status === st);
+  const invoiced = pick('invoiced');
+  const collected = rows.flatMap((r) => (r.receipts ?? []).filter((x) => parseDate(x.date) >= monthStart));
+  return {
+    rows,
+    summary: {
+      overdue: { count: pick('overdue').length, amount: sum(pick('overdue'), (r) => r.outstanding) },
+      dueThisWeek: { count: rows.filter((r) => r.status === 'due' && r.dueThisWeek).length, amount: sum(rows.filter((r) => r.status === 'due' && r.dueThisWeek), (r) => r.outstanding) },
+      invoiced: { count: invoiced.length, amount: sum(invoiced, (r) => r.outstanding) },
+      ageing: AGEING.map((b) => ({ ...b, amount: sum(invoiced.filter((r) => b.test(r.ageDays ?? 0)), (r) => r.outstanding), count: invoiced.filter((r) => b.test(r.ageDays ?? 0)).length })),
+      collected: { count: collected.length, amount: sum(collected, (x) => x.amount) },
+    },
   };
 }
